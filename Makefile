@@ -1,5 +1,6 @@
 CC = gcc
 CFLAGS = -Wall -Wextra -g
+CFLAGS += -Iinclude
 
 SRC = $(wildcard src/*.c)
 BIN = build/program.out
