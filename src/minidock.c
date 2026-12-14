@@ -12,13 +12,16 @@
 #include <sys/stat.h>
 #include <errno.h>
 #include <sys/syscall.h>
+#include <fcntl.h>
 
 #include "macros.h"
 #include "conf_parse.h"
  
 #define STACK_SIZE (1024 * 1024)
 
-//static const char *root_path = "/sys/fs/cgroup/minidocker";
+static const char *minidock_path = "/sys/fs/cgroup/minidocker";
+static const char *minidock_stc = "/sys/fs/cgroup/minidocker/cgroup.subtree_control";
+static const char *root_stc = "/sys/fs/cgroup/cgroup.subtree_control";
 static char uts_stack[STACK_SIZE];
 
 void usage(void) {
@@ -97,8 +100,32 @@ int child_func(void *arg) {
     return 0;
 }
 
-void setup_root() {
+static void write_file(const char *content, const char *file_path, const char *fail_message) {
 
+    int fd;
+    fd = open(file_path, O_WRONLY | O_CLOEXEC);
+    if (fd == -1) {
+        errP(fail_message);
+    }
+
+    if (write(fd, content, strlen(content)) != (ssize_t)strlen(content)) {
+        errP(fail_message);
+    }
+
+    close(fd);
+}
+
+void setup_root(void) {
+    
+    errno = 0;
+    int rv = mkdir(minidock_path, 0755);
+
+    if (rv == -1 && errno != EEXIST) {
+        errP("Can't create the cgroup minidocker directory\n");
+    }
+
+    write_file("+cpu +memory +pids", root_stc, "Can't write to root subtree control");
+    write_file("+cpu +memory +pids", minidock_stc , "Can't write to minidock subtree control");
 }
 
 
@@ -120,6 +147,8 @@ int main(int argc, char **argv) {
     if (*ns_conf.command_start == NULL || ns_conf.mount_root == NULL || ns_conf.uts_name == NULL) {
         die("You didn't specify necessary options\n");
     }
+
+    setup_root();
 
     child_pid = clone(child_func, uts_stack + STACK_SIZE, SIGCHLD | CLONE_NEWUTS | CLONE_NEWPID | CLONE_NEWNS, &ns_conf);
 
