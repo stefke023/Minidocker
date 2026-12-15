@@ -13,16 +13,19 @@
 #include <errno.h>
 #include <sys/syscall.h>
 #include <fcntl.h>
+#include <stdbool.h>
 
 #include "macros.h"
 #include "conf_parse.h"
  
 #define STACK_SIZE (1024 * 1024)
+#define POPULATED_SIZE 11
 
 static const char *minidock_path = "/sys/fs/cgroup/minidocker";
 static const char *minidock_stc = "/sys/fs/cgroup/minidocker/cgroup.subtree_control";
 static const char *root_stc = "/sys/fs/cgroup/cgroup.subtree_control";
 static char uts_stack[STACK_SIZE];
+static char populated_string[POPULATED_SIZE + 1];
 
 void usage(void) {
     printf("You didn't call program as you should\n");
@@ -115,7 +118,8 @@ static void write_file(const char *content, const char *file_path, const char *f
     close(fd);
 }
 
-void setup_root(void) {
+
+void setup_root(runtime_t *run_conf) {
     
     errno = 0;
     int rv = mkdir(minidock_path, 0755);
@@ -126,13 +130,84 @@ void setup_root(void) {
 
     write_file("+cpu +memory +pids", root_stc, "Can't write to root subtree control");
     write_file("+cpu +memory +pids", minidock_stc , "Can't write to minidock subtree control");
+
+    run_conf->root_fd = open(minidock_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+
+    if (run_conf->root_fd == -1) {
+        errP("Cant' open a root_fd directory\n");
+    }
+}
+
+static inline int _open_at(int root_fd, char *name, int flags, char *err_msg) {
+    
+    int fd = openat(root_fd,  name, flags);
+
+    if (fd == -1) {
+        errP(err_msg);
+    }
+
+    return fd;
+}
+
+static inline void _rmdir(runtime_t *run_conf) {
+
+    int dir_len = strlen(run_conf->name) + strlen(minidock_path) + 1;
+    char *dir_path = (char *)calloc(dir_len + 1, 1);
+
+    if (dir_path == NULL) {
+        errP("Can't allocate memory for directory path\n");
+    }
+    
+    if (snprintf(dir_path, dir_len + 1, "%s%s%s", minidock_path, "/", run_conf->name) != dir_len) {
+        die("Failed to write to directory path\n");
+    }
+
+    errno = 0;
+    if (rmdir(dir_path) == -1 && errno != ENOENT) {
+        errP("Can't remove stale leaf directory\n");
+    }
+
+    free(dir_path);
+}
+
+void setup_leaf(runtime_t *run_conf, bool first) {
+    errno = 0;
+    int rv =  mkdirat(run_conf->root_fd, run_conf->name, 0755);
+    int exists = errno == EEXIST;
+
+    if (rv == -1 && (!first || !exists)) {
+        errP("Can't create leaf directory\n");
+    }
+
+    run_conf->leaf_fd = _open_at(run_conf->root_fd, run_conf->name, O_RDONLY | O_CLOEXEC | O_DIRECTORY, "Can't open leaf fd directory\n");
+
+    if (exists) {
+
+        int event_fd = _open_at(run_conf->leaf_fd, "cgroup.events", O_RDONLY, "Can't open cgroup event file descriptor\n");
+
+        if (read(event_fd, populated_string, POPULATED_SIZE) != POPULATED_SIZE) {
+            die("Can't read populated memory\n");
+        }  
+
+        close(event_fd);
+
+        if (populated_string[10] == '1') {
+            die("There is a container with the same name running\n");
+        } else {
+            printf("There is a stale container with the same name\n");
+            close(run_conf->leaf_fd);
+            _rmdir(run_conf);
+            setup_leaf(run_conf, false);
+        }
+
+    }
 }
 
 
 int main(int argc, char **argv) {
     pid_t child_pid;
     struct utsname uts;
-    cgroup_conf_t cgroup_conf; 
+    cgroup_conf_t cgroup_conf;
     runtime_t run_conf;
     namespace_conf_t ns_conf; 
 
@@ -148,7 +223,8 @@ int main(int argc, char **argv) {
         die("You didn't specify necessary options\n");
     }
 
-    setup_root();
+    setup_root(&run_conf);
+    setup_leaf(&run_conf, true);
 
     child_pid = clone(child_func, uts_stack + STACK_SIZE, SIGCHLD | CLONE_NEWUTS | CLONE_NEWPID | CLONE_NEWNS, &ns_conf);
 
