@@ -14,18 +14,21 @@
 #include <sys/syscall.h>
 #include <fcntl.h>
 #include <stdbool.h>
+#include <math.h>
 
 #include "macros.h"
 #include "conf_parse.h"
  
 #define STACK_SIZE (1024 * 1024)
 #define POPULATED_SIZE 11
+#define ULONG_LEN 51
 
 static const char *minidock_path = "/sys/fs/cgroup/minidocker";
 static const char *minidock_stc = "/sys/fs/cgroup/minidocker/cgroup.subtree_control";
 static const char *root_stc = "/sys/fs/cgroup/cgroup.subtree_control";
 static char uts_stack[STACK_SIZE];
 static char populated_string[POPULATED_SIZE + 1];
+static char ulong_s[ULONG_LEN + 1];
 
 void usage(void) {
     printf("You didn't call program as you should\n");
@@ -103,21 +106,28 @@ int child_func(void *arg) {
     return 0;
 }
 
-static void write_file(const char *content, const char *file_path, const char *fail_message) {
+static int write_file(const char *content, const char *file_path, int dir_fd) {
 
-    int fd;
-    fd = open(file_path, O_WRONLY | O_CLOEXEC);
+    int fd = openat(dir_fd, file_path, O_WRONLY | O_CLOEXEC);
+    
     if (fd == -1) {
-        errP(fail_message);
+        return -1;
     }
 
     if (write(fd, content, strlen(content)) != (ssize_t)strlen(content)) {
-        errP(fail_message);
+        close(fd);
+        return -1;
     }
 
     close(fd);
+    return 0;
 }
 
+static int write_ulong_file(unsigned long num, const char *filename, int dir_fd) {
+
+    snprintf(ulong_s, ULONG_LEN, "%lu", num);
+    return write_file(ulong_s, filename, dir_fd);
+}
 
 void setup_root(runtime_t *run_conf) {
     
@@ -128,8 +138,13 @@ void setup_root(runtime_t *run_conf) {
         errP("Can't create the cgroup minidocker directory\n");
     }
 
-    write_file("+cpu +memory +pids", root_stc, "Can't write to root subtree control");
-    write_file("+cpu +memory +pids", minidock_stc , "Can't write to minidock subtree control");
+    if(write_file("+cpu +memory +pids", root_stc, AT_FDCWD) == -1) {
+        errP("Can't write to root subtree control");
+    }
+
+    if (write_file("+cpu +memory +pids", minidock_stc, AT_FDCWD) == -1) {
+        errP("Can't write to minidock subtree control");
+    }
 
     run_conf->root_fd = open(minidock_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 
@@ -203,6 +218,36 @@ void setup_leaf(runtime_t *run_conf, bool first) {
     }
 }
 
+static void wait_pid(int child_pid, runtime_t *run_conf) {
+    (void)child_pid;
+    (void)run_conf;
+}
+
+void cleanup(int child_pid, runtime_t *run_conf) {
+    if (child_pid != -1) {
+        wait_pid(child_pid, run_conf);
+    }
+
+    close(run_conf->leaf_fd);
+    run_conf->leaf_fd = -1;
+    _rmdir(run_conf);
+}
+
+
+int write_limits(runtime_t *run_conf, cgroup_conf_t *cgroup_conf) {    
+
+    if (write_ulong_file(lround(cgroup_conf->cpus * 100000LU), "cpu.max", run_conf->leaf_fd) == -1) { perror("cpu.max failed"); goto cleanup_label;} 
+    if (write_ulong_file(cgroup_conf->cpu_weight, "cpu.weight", run_conf->leaf_fd) == -1) { perror("cpu.weight failed"); goto cleanup_label;}
+    if (write_ulong_file(cgroup_conf->mem_max, "memory.max", run_conf->leaf_fd) == -1) {perror("memory.max failed"); goto cleanup_label;}
+    if (write_ulong_file(cgroup_conf->mem_high, "memory.high", run_conf->leaf_fd) == -1) { perror("memory.high failed"); goto cleanup_label;}
+    if (write_ulong_file(cgroup_conf->pid_max, "pids.max", run_conf->leaf_fd) == -1) {perror("pids.max failed\n"); goto cleanup_label;}
+    return 0;
+
+cleanup_label:
+    cleanup(-1, run_conf);
+    return -1;
+}
+
 
 int main(int argc, char **argv) {
     pid_t child_pid;
@@ -225,6 +270,10 @@ int main(int argc, char **argv) {
 
     setup_root(&run_conf);
     setup_leaf(&run_conf, true);
+    
+    if (write_limits(&run_conf, &cgroup_conf) == -1) {
+        die("Failed to write all necessary limits\n");
+    }
 
     child_pid = clone(child_func, uts_stack + STACK_SIZE, SIGCHLD | CLONE_NEWUTS | CLONE_NEWPID | CLONE_NEWNS, &ns_conf);
 

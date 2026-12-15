@@ -1,13 +1,16 @@
 CC = gcc
 CFLAGS = -Wall -Wextra -g
-CFLAGS += -Iinclude
+CFLAGS += -Iinclude -Werror
+LDLIBS = -lm
 
 SRC = $(wildcard src/*.c)
 BIN = build/program.out
 
-$(BIN): $(SRC)
+.PHONY: clean
+
+$(BIN): $(SRC) Makefile
 	mkdir -p build
-	$(CC) $(CFLAGS) -o $(BIN) $(SRC)
+	$(CC) $(CFLAGS) -o $(BIN) $(SRC) $(LDLIBS)
 
 clean: 
 	rm -rf build
