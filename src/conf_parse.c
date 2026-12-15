@@ -122,6 +122,11 @@ void parse_conf(int argc, char **argv, runtime_t *run_conf, cgroup_conf_t *cgrou
         switch (opt)
         {
         case 'n':
+            
+            if (optarg[0] == '\0' || strchr(optarg, '.') != NULL || strchr(optarg, '/') != NULL) {
+                die("Invalid name given\n");
+            }
+
             run_conf->name = optarg;
             cgroup_conf->name = optarg;
             break;
