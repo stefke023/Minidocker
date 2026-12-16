@@ -140,9 +140,7 @@ int main(int argc, char **argv) {
     printf("Nodename in parent is %s\n", uts.nodename);
 
 
-    if (waitpid(child_pid, NULL, 0) == -1) {
-        errP("wait failure");
-    }
+    cleanup(child_pid, &run_conf);
 
     printf("\nHERE IS OUR CONTAINER PROCESS DONE\n");
     printf("***************************\n");
