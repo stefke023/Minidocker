@@ -54,7 +54,7 @@ static inline void _rmdir(runtime_t *run_conf) {
     free(dir_path);
 }
 
-static int write_file(const char *content, const char *file_path, int dir_fd) {
+int write_file(const char *content, const char *file_path, int dir_fd) {
 
     int fd = openat(dir_fd, file_path, O_WRONLY | O_CLOEXEC);
     

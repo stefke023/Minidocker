@@ -14,13 +14,18 @@
 #include <sys/syscall.h>
 #include <fcntl.h>
 #include <stdbool.h>
+#include <linux/version.h>
 
 #include "macros.h"
 #include "conf_parse.h"
 #include "cgroup.h" 
 
+#define LINUX_KERNEL_MODERN (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 3, 0))
+#define PID_LEN 41
+#define MSG_SIZE 34
 #define STACK_SIZE (1024 * 1024)
 static char uts_stack[STACK_SIZE];
+static char pid_s[PID_LEN];
 
 void usage(void) {
     printf("You didn't call program as you should\n");
@@ -38,6 +43,15 @@ int child_func(void *arg) {
     pid_t pid;
     struct utsname uts;
     namespace_conf_t ns_conf = *(namespace_conf_t *)arg;
+
+    if (!LINUX_KERNEL_MODERN) {
+        char pipe_msg[MSG_SIZE];
+        int rv = read(ns_conf.pipe_fd, pipe_msg, MSG_SIZE);
+        close(ns_conf.pipe_fd);
+        if (rv != 6 || strncmp(pipe_msg, "ADDED", MSG_SIZE)) {
+            return 0;
+        }
+    }
 
     if (mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) == -1) {
         errP("make private failed\n");
@@ -100,7 +114,7 @@ int child_func(void *arg) {
 
 
 int main(int argc, char **argv) {
-    pid_t child_pid;
+    pid_t child_pid = -1;
     struct utsname uts;
     cgroup_conf_t cgroup_conf;
     runtime_t run_conf;
@@ -125,10 +139,39 @@ int main(int argc, char **argv) {
         die("Failed to write all necessary limits\n");
     }
 
-    child_pid = clone(child_func, uts_stack + STACK_SIZE, SIGCHLD | CLONE_NEWUTS | CLONE_NEWPID | CLONE_NEWNS, &ns_conf);
+    if (!LINUX_KERNEL_MODERN) {
+        int pipes[2];
+        int rv;
 
-    if (child_pid == -1) {
-        errP("clone failure");
+        if (pipe(pipes) == -1) {
+            errP("Can't create pipes for notification for a cgroup\n");
+        }
+        
+        ns_conf.pipe_fd = pipes[0];
+        child_pid = clone(child_func, uts_stack + STACK_SIZE, SIGCHLD | CLONE_NEWUTS | CLONE_NEWPID | CLONE_NEWNS, &ns_conf);
+        
+        if (child_pid == -1) {
+            errP("clone failure");
+        }
+
+        snprintf(pid_s, PID_LEN, "%d", child_pid);
+
+        if (write_file(pid_s, "cgroup.procs", run_conf.leaf_fd) == -1) {
+            rv = write(pipes[1], "NOT ADDED", 10);
+            (void)rv;
+            close(pipes[1]);
+            errP("We couldn't write pid to cgroup procs\n");
+        }
+
+
+        rv = write(pipes[1], "ADDED", 6);
+        close(pipes[1]);
+        if (rv != 6) { 
+            kill(child_pid, SIGKILL);
+            die("We couldn't write the message correctly\n"); 
+        }
+    } else {
+
     }
 
     printf("Pid of a child process created by clone is %d\n", child_pid);

@@ -97,6 +97,7 @@ void conf_init(runtime_t *run_conf, cgroup_conf_t *cgroup_conf, namespace_conf_t
     ns_conf->command_start = NULL;
     ns_conf->mount_root = NULL;
     ns_conf->uts_name = NULL;
+    ns_conf->pipe_fd = -1;
 
 }
 

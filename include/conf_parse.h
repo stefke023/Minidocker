@@ -23,6 +23,7 @@ typedef struct
     char *uts_name;
     char *mount_root;
     char **command_start;
+    int pipe_fd;
 } namespace_conf_t;
 
 
