@@ -15,6 +15,8 @@
 #include <fcntl.h>
 #include <stdbool.h>
 #include <linux/version.h>
+#include <linux/sched.h>   
+
 
 #include "macros.h"
 #include "conf_parse.h"
@@ -170,8 +172,23 @@ int main(int argc, char **argv) {
             kill(child_pid, SIGKILL);
             die("We couldn't write the message correctly\n"); 
         }
-    } else {
+    } 
+    else {
+        struct clone_args args = {
+            .flags = CLONE_INTO_CGROUP | CLONE_NEWUTS | CLONE_NEWPID | CLONE_NEWNS,
+            .cgroup = run_conf.leaf_fd,
+            .exit_signal = SIGCHLD,
+        };
 
+        child_pid = syscall(SYS_clone3, &args, sizeof(args));
+
+        if (child_pid == -1) {
+            errP("clone failure");
+        }
+
+        if (child_pid == 0) {
+            exit(child_func(&ns_conf));
+        }
     }
 
     printf("Pid of a child process created by clone is %d\n", child_pid);
